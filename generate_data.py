@@ -16,11 +16,11 @@ states_map = {
 }
 states_list = list(states_map.keys())
 
-# 1. db_customer (Exact same columns as video)
+# 1. db_customer
 customer_ids = [f"{i:04d}-{random.choice(['ORFBO', 'MKNFE', 'TLHLJ', 'IGKFF', 'EXCHZ'])}" for i in range(1, N_CUSTOMERS + 1)]
 states = np.random.choice(states_list, N_CUSTOMERS, p=[0.18, 0.18, 0.16, 0.14, 0.12, 0.10, 0.06, 0.06])
-countries = [None if random.random() < 0.08 else states_map[s] for s in states]  # 8% missing countries
-genders = np.random.choice(["Male", "Female", "Men", "Women"], N_CUSTOMERS, p=[0.46, 0.44, 0.05, 0.05])  # Inconsistent labels
+countries = [None if random.random() < 0.08 else states_map[s] for s in states]
+genders = np.random.choice(["Male", "Female", "Men", "Women"], N_CUSTOMERS, p=[0.46, 0.44, 0.05, 0.05])
 dobs = [(datetime(1975, 1, 1) + timedelta(days=random.randint(0, 11000))).strftime("%Y-%m-%d 00:00:00") for _ in range(N_CUSTOMERS)]
 
 df_customer = pd.DataFrame({
@@ -31,10 +31,10 @@ df_customer = pd.DataFrame({
     "gender": genders,
     "dob": dobs,
     "interests": [random.choice(["Movies", "Sports", None, None, None]) for _ in range(N_CUSTOMERS)],
-    "pincode": [None] * N_CUSTOMERS  # Empty garbage column like video
+    "pincode": [None] * N_CUSTOMERS
 })
 
-# 2. db_subscription (Exact same columns as video)
+# 2. db_subscription
 plan_types = np.random.choice(["Basic", "Standard", "Premium"], N_CUSTOMERS, p=[0.35, 0.40, 0.25])
 contract_types = np.random.choice(["Monthly", "Annual"], N_CUSTOMERS, p=[0.55, 0.45])
 sub_types = np.random.choice(["Organic", "Paid", "Referral"], N_CUSTOMERS, p=[0.45, 0.35, 0.20])
@@ -45,11 +45,14 @@ monthly_charges, cltvs, churn_scores, is_churned_list = [], [], [], []
 for plan, contract in zip(plan_types, contract_types):
     start = datetime(2022, 1, 1) + timedelta(days=random.randint(0, 900))
     renewal = start + timedelta(days=365 if contract == "Annual" else 30)
-    
-    # Realistic pricing
-    charge = {"Basic": random.uniform(8, 12), "Standard": random.uniform(15, 22), "Premium": random.uniform(28, 40)}[plan]
-    
-    # Realistic churn probability (Basic + Monthly churns more, just like video insights)
+
+    # Realistic Indian OTT monthly pricing (INR)
+    charge = {
+        "Basic": random.uniform(179, 219),
+        "Standard": random.uniform(449, 549),
+        "Premium": random.uniform(649, 799),
+    }[plan]
+
     churn_prob = 0.48 if plan == "Basic" else (0.22 if plan == "Standard" else 0.12)
     if contract == "Monthly":
         churn_prob += 0.10
@@ -86,10 +89,9 @@ df_subscription = pd.DataFrame({
     "churn_score": churn_scores
 })
 
-# 3. db_support (With duplicate customer tickets like video!)
+# 3. db_support
 support_rows = []
 for cid, churned in zip(customer_ids, is_churned_list):
-    # Churned customers complain & escalate much more often
     if (churned and random.random() < 0.72) or (not churned and random.random() < 0.15):
         num_tickets = random.choices([1, 2, 3], weights=[0.65, 0.25, 0.10])[0]
         base_date = datetime(2024, 1, 1) + timedelta(days=random.randint(0, 600))
@@ -107,7 +109,6 @@ for cid, churned in zip(customer_ids, is_churned_list):
 
 df_support = pd.DataFrame(support_rows)
 
-# Save to SQLite
 conn = sqlite3.connect("customer_churn.db")
 df_customer.to_sql("db_customer", conn, if_exists="replace", index=False)
 df_subscription.to_sql("db_subscription", conn, if_exists="replace", index=False)
