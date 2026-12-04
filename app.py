@@ -11,11 +11,12 @@ from google.genai import types
 
 load_dotenv()
 
-st.set_page_config(page_title="Churn & Revenue Audit Assistant", layout="wide")
+st.set_page_config(page_title="OTT Churn & Revenue Analytics Assistant", layout="wide")
 DB_PATH = "customer_churn.db"
+PLAN_ORDER = ["Basic", "Standard", "Premium"]
 
 
-# --- 1. EXACT CLEANING & FEATURE ENGINEERING FROM THE VIDEO ---
+# --- 1. DATA CLEANING & FEATURE ENGINEERING ---
 @st.cache_data
 def load_and_clean_data():
     conn = sqlite3.connect(DB_PATH)
@@ -36,7 +37,7 @@ def load_and_clean_data():
         df_sub[col] = pd.to_datetime(df_sub[col])
     df_sub["churn_flag"] = np.where(df_sub["cancellation_date"].notna(), 1, 0)
 
-    # Clean & deduplicate db_support (Prevents row inflation on join)
+    # Clean & deduplicate db_support (prevents row inflation on join)
     df_sup.drop(columns=["col_1", "comment"], inplace=True)
     df_sup["complaint_date"] = pd.to_datetime(df_sup["complaint_date"])
     df_sup["complaint_count"] = df_sup.groupby("customerid")["customerid"].transform("count")
@@ -64,17 +65,17 @@ def load_and_clean_data():
     ]
     df["churn_risk"] = np.select(conditions, ["low", "med", "high"], default="unknown")
 
-    # Save cleaned table back to SQLite so our AI Agent can query it cleanly
+    # Save cleaned table back to SQLite so the AI assistant can query it cleanly
     df.to_sql("cleaned_churn_data", conn, if_exists="replace", index=False)
     conn.close()
     return df
 
 
-# --- 2. SAFE READ-ONLY SQL EXECUTOR FOR THE AI AGENT ---
+# --- 2. SAFE READ-ONLY SQL EXECUTOR ---
 def run_readonly_sql(sql_query: str):
     cleaned = sql_query.strip().upper()
-    if not cleaned.startswith("SELECT"):
-        return None, "Blocked: Only read-only SELECT queries are allowed for audit safety."
+    if not cleaned.startswith("SELECT") or ";" in cleaned.rstrip(";"):
+        return None, "Blocked: Only single read-only SELECT queries are allowed."
     try:
         conn = sqlite3.connect(DB_PATH)
         result_df = pd.read_sql(sql_query, conn)
@@ -85,12 +86,12 @@ def run_readonly_sql(sql_query: str):
 
 
 # --- 3. STREAMLIT UI ---
-st.title("OTT Customer Churn & Revenue Audit Assistant")
+st.title("OTT Customer Churn & Revenue Analytics Assistant")
 df = load_and_clean_data()
 
-tab1, tab2 = st.tabs(["Executive Dashboard", "AI Audit Assistant (Text & Voice to SQL)"])
+tab1, tab2 = st.tabs(["Executive Dashboard", "AI SQL Assistant (Text & Voice)"])
 
-# === TAB 1: EXECUTIVE DASHBOARD (ALL KPIs & CHARTS) ===
+# === TAB 1: EXECUTIVE DASHBOARD ===
 with tab1:
     churn_rate = df["churn_flag"].mean() * 100
     arpu = df["monthly_charges"].mean()
@@ -108,11 +109,11 @@ with tab1:
 
     with col_a:
         st.subheader("Churn Rate by Plan Type")
-        plan_churn = df.groupby("plan_type")["churn_flag"].mean() * 100
+        plan_churn = (df.groupby("plan_type")["churn_flag"].mean() * 100).reindex(PLAN_ORDER)
         fig1, ax1 = plt.subplots(figsize=(6, 4))
-        ax1.bar(plan_churn.index, plan_churn.values, color=["#66c2a5", "#fc8d62", "#8da0cb"])
+        ax1.bar(plan_churn.index, plan_churn.values, color=["#66c2a5", "#8da0cb", "#fc8d62"])
         ax1.set_ylabel("Churn Rate (%)")
-        plt.tight_layout()
+        fig1.tight_layout()
         st.pyplot(fig1)
         plt.close(fig1)
 
@@ -120,15 +121,17 @@ with tab1:
         st.subheader("Correlation Heatmap (Ordered Encoding)")
         df_enc = df[["plan_type", "contract_type", "churn_score", "churn_flag", "churn_risk", "escalated_flag"]].copy()
         orders = {
-            "plan_type": ["Basic", "Standard", "Premium"],
+            "plan_type": PLAN_ORDER,
             "contract_type": ["Monthly", "Annual"],
             "churn_risk": ["low", "med", "high"],
         }
         for col, order in orders.items():
             df_enc[col] = pd.Categorical(df_enc[col], categories=order, ordered=True).codes
-        fig2, ax2 = plt.subplots(figsize=(6, 4))
+        fig2, ax2 = plt.subplots(figsize=(6, 4.4))
         sns.heatmap(df_enc.corr(), annot=True, fmt=".2f", cmap="coolwarm", ax=ax2)
-        plt.tight_layout()
+        ax2.set_xticklabels(ax2.get_xticklabels(), rotation=45, ha="right")
+        ax2.set_yticklabels(ax2.get_yticklabels(), rotation=0)
+        fig2.tight_layout()
         st.pyplot(fig2)
         plt.close(fig2)
 
@@ -138,8 +141,9 @@ with tab1:
         index="plan_type",
         values=["monthly_charges", "customerid", "churn_flag"],
         aggfunc={"monthly_charges": "sum", "customerid": "nunique", "churn_flag": "mean"},
-    )
+    ).reindex(PLAN_ORDER)
     pivot["churn_flag"] = (pivot["churn_flag"] * 100).round(2)
+    pivot["monthly_charges"] = pivot["monthly_charges"].round(2)
     pivot.rename(
         columns={"churn_flag": "Churn Rate (%)", "customerid": "Customers", "monthly_charges": "Total Monthly Rev (₹)"},
         inplace=True,
@@ -154,11 +158,14 @@ with tab1:
         df_trend = df[df["churn_flag"] == 1].copy()
         df_trend["cancellation_month"] = df_trend["cancellation_date"].dt.to_period("M")
         churn_trend = df_trend.groupby("cancellation_month").size().sort_index()
+        months = churn_trend.index.astype(str)
         fig3, ax3 = plt.subplots(figsize=(6, 4))
-        ax3.plot(churn_trend.index.astype(str), churn_trend.values, color="#66c2a5", marker="o", linestyle="--")
+        ax3.plot(months, churn_trend.values, color="#66c2a5", marker="o", linestyle="--")
         ax3.set_ylabel("Churned Customers")
-        ax3.tick_params(axis="x", rotation=45)
-        plt.tight_layout()
+        tick_positions = range(0, len(months), 4)
+        ax3.set_xticks(tick_positions)
+        ax3.set_xticklabels(months[::4], rotation=45, ha="right")
+        fig3.tight_layout()
         st.pyplot(fig3)
         plt.close(fig3)
 
@@ -169,8 +176,9 @@ with tab1:
         colors = plt.cm.Set2(np.linspace(0, 1, len(state_churn)))
         ax4.bar(state_churn.index, state_churn.values, color=colors)
         ax4.set_ylabel("Churn Rate (%)")
-        ax4.tick_params(axis="x", rotation=45)
-        plt.tight_layout()
+        ax4.set_xticks(range(len(state_churn)))
+        ax4.set_xticklabels(state_churn.index, rotation=45, ha="right")
+        fig4.tight_layout()
         st.pyplot(fig4)
         plt.close(fig4)
 
@@ -182,6 +190,7 @@ with tab1:
             y="monthly_charges",
             hue="gender",
             col="churn_risk",
+            order=PLAN_ORDER,
             height=4,
             aspect=0.9,
         )
@@ -194,7 +203,7 @@ with tab1:
         st.pyplot(p.fig)
         plt.close(p.fig)
 
-# === TAB 2: GEMINI TEXT & VOICE TO SQL AI AGENT ===
+# === TAB 2: GEMINI TEXT & VOICE TO SQL ASSISTANT ===
 with tab2:
     st.write("Ask questions by **typing** or **speaking**. The AI transcribes your voice, generates a verified SQL query, and returns grounded numbers.")
     api_key = os.getenv("GEMINI_API_KEY", "")
@@ -202,20 +211,19 @@ with tab2:
     col_text, col_voice = st.columns([2, 1])
     with col_text:
         user_q = st.text_input(
-            "Type a business or audit question:",
+            "Type a business question:",
             placeholder="e.g. Which state has the highest monthly revenue lost from churned users?",
         )
     with col_voice:
         audio_q = st.audio_input("Or speak your question:")
 
-    if st.button("Ask AI Agent") and (user_q or audio_q):
+    if st.button("Ask AI Assistant") and (user_q or audio_q):
         if not api_key:
             st.error("GEMINI_API_KEY not found. Please add it to your .env file.")
         else:
             client = genai.Client(api_key=api_key)
             final_q = user_q.strip()
 
-            # If voice was recorded and text box is empty, transcribe voice using Gemini
             if audio_q and not final_q:
                 with st.spinner("Transcribing your voice question..."):
                     audio_bytes = audio_q.getvalue()
@@ -244,7 +252,7 @@ with tab2:
             with st.spinner("Generating and running SQL query..."):
                 resp = client.models.generate_content(
                     model="gemini-2.5-flash",
-                    contents=f"You are a Finance & Audit SQL Assistant. Use the tool to answer this question using SQLite syntax.\n{schema_info}\nQuestion: {final_q}",
+                    contents=f"You are a Data Analytics SQL Assistant. Use the tool to answer this question using SQLite syntax.\n{schema_info}\nQuestion: {final_q}",
                     config=types.GenerateContentConfig(
                         tools=[query_churn_database],
                         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
@@ -270,7 +278,7 @@ with tab2:
                             ),
                         )
                         st.success(summary.text)
-                        with st.expander("Audit Trail: View Exact SQL Query & Data", expanded=True):
+                        with st.expander("SQL Verification: View Exact Query & Data", expanded=True):
                             st.code(sql_query, language="sql")
                             st.dataframe(result_df, use_container_width=True)
                 else:
